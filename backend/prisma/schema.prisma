@@ -1,0 +1,301 @@
+// Prisma schema — омниканальный сервис обработки сообщений клиентов
+// БД: PostgreSQL
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// =====================================================================
+//  ПОЛЬЗОВАТЕЛИ И РОЛИ
+// =====================================================================
+
+enum UserRole {
+  ADMIN
+  OPERATOR
+}
+
+model User {
+  id           Int      @id @default(autoincrement())
+  email        String   @unique
+  passwordHash String
+  fullName     String
+  role         UserRole @default(OPERATOR)
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  // связи
+  messages     Message[]
+  assignments  DialogAssignment[]
+  activityLogs ActivityLog[]
+  sessions     Session[]
+
+  @@map("users")
+}
+
+// =====================================================================
+//  КАНАЛЫ СВЯЗИ (мессенджеры)
+// =====================================================================
+
+enum ChannelType {
+  WHATSAPP
+  TELEGRAM
+  MAX
+}
+
+// Способ подключения канала: через бота или по номеру телефона
+enum ConnectionMode {
+  BOT        // официальный Bot API
+  PHONE      // работа от имени номера телефона (MTProto / Baileys)
+}
+
+enum ChannelStatus {
+  ACTIVE
+  DISABLED
+  ERROR
+  PENDING   // ожидает настройки (например, QR-код WhatsApp)
+}
+
+model Channel {
+  id            Int            @id @default(autoincrement())
+  type          ChannelType
+  name          String         // отображаемое имя ("WhatsApp основной")
+  mode          ConnectionMode
+  status        ChannelStatus  @default(DISABLED)
+  // чувствительные данные шифруются/хранятся в секрете (токен бота, сессия)
+  credentials   Json?
+  // внешняя идентификация аккаунта (например, bot username, номер телефона)
+  externalId    String?
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
+
+  dialogs       Dialog[]
+  messages      Message[]
+
+  @@map("channels")
+}
+
+// =====================================================================
+//  КЛИЕНТЫ (контрагенты на другом конце переписки)
+// =====================================================================
+
+model Contact {
+  id        Int      @id @default(autoincrement())
+  name      String?  // имя/имя клиента
+  phone     String?  // номер телефона, если доступен
+  // внешний идентификатор в мессенджере (chat id / jid и т.п.)
+  externalIds Json   @default("{}") // { whatsapp: "...", telegram: "...", max: "..." }
+  note      String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  dialogs   Dialog[]
+
+  @@index([phone])
+  @@map("contacts")
+}
+
+// =====================================================================
+//  ДИАЛОГИ (чек-листы/чаты)
+// =====================================================================
+
+enum DialogStatus {
+  OPEN       // активный
+  PENDING    // ожидает ответа оператора
+  CLOSED     // закрыт
+}
+
+model Dialog {
+  id          Int          @id @default(autoincrement())
+  channel     Channel      @relation(fields: [channelId], references: [id])
+  channelId   Int
+  contact     Contact      @relation(fields: [contactId], references: [id])
+  contactId   Int
+  // внешний идентификатор чата в конкретном мессенджере
+  externalChatId String
+  title       String?      // заголовок/примечание оператора
+  status      DialogStatus @default(OPEN)
+  // unread счётчик для интерфейса оператора
+  unreadCount Int          @default(0)
+  lastMessageAt DateTime   @default(now())
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+
+  messages    Message[]
+  tags        DialogTag[]
+  assignments DialogAssignment[]
+  folders     DialogFolderItem[]
+
+  @@index([channelId])
+  @@index([contactId])
+  @@index([status])
+  @@index([lastMessageAt])
+  @@map("dialogs")
+}
+
+// Назначение диалога на оператора (один диалог — несколько операторов)
+model DialogAssignment {
+  id        Int      @id @default(autoincrement())
+  dialog    Dialog   @relation(fields: [dialogId], references: [id], onDelete: Cascade)
+  dialogId  Int
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId    Int
+  createdAt DateTime @default(now())
+
+  @@unique([dialogId, userId])
+  @@map("dialog_assignments")
+}
+
+// =====================================================================
+//  ЯРЛЫКИ (аналог WhatsApp) — теги на диалогах
+// =====================================================================
+
+model Tag {
+  id        Int            @id @default(autoincrement())
+  name      String
+  color     String         @default("#3b82f6") // hex-цвет ярлыка
+  createdAt DateTime       @default(now())
+
+  dialogs   DialogTag[]
+
+  @@map("tags")
+}
+
+model DialogTag {
+  dialog   Dialog @relation(fields: [dialogId], references: [id], onDelete: Cascade)
+  dialogId Int
+  tag      Tag    @relation(fields: [tagId], references: [id], onDelete: Cascade)
+  tagId    Int
+
+  @@id([dialogId, tagId])
+  @@map("dialog_tags")
+}
+
+// =====================================================================
+//  ПАПКИ / КАТЕГОРИИ (аналог Telegram) — пользовательские группы диалогов
+// =====================================================================
+
+model Folder {
+  id        Int      @id @default(autoincrement())
+  name      String
+  // порядок отображения
+  sortOrder Int      @default(0)
+  createdAt DateTime @default(now())
+
+  dialogs   DialogFolderItem[]
+
+  @@map("folders")
+}
+
+model DialogFolderItem {
+  dialog   Dialog @relation(fields: [dialogId], references: [id], onDelete: Cascade)
+  dialogId Int
+  folder   Folder @relation(fields: [folderId], references: [id], onDelete: Cascade)
+  folderId Int
+
+  @@id([dialogId, folderId])
+  @@map("dialog_folder_items")
+}
+
+// =====================================================================
+//  СООБЩЕНИЯ
+// =====================================================================
+
+enum MessageDirection {
+  INBOUND   // от клиента
+  OUTBOUND  // от оператора клиенту
+}
+
+enum MessageStatus {
+  PENDING    // в очереди отправки
+  SENT       // отправлено в мессенджер
+  DELIVERED  // доставлено на устройство клиента
+  READ       // прочитано клиентом
+  FAILED     // ошибка отправки
+}
+
+model Message {
+  id          Int              @id @default(autoincrement())
+  dialog      Dialog           @relation(fields: [dialogId], references: [id], onDelete: Cascade)
+  dialogId    Int
+  channel     Channel          @relation(fields: [channelId], references: [id])
+  channelId   Int
+  // автор исходящего — оператор; для входящего null
+  author      User?            @relation(fields: [authorId], references: [id], onDelete: SetNull)
+  authorId    Int?
+  direction   MessageDirection
+  status      MessageStatus    @default(SENT)
+  // внешний идентификатор сообщения в мессенджере
+  externalId  String?
+  text        String?
+  // медиа: ссылка на файл / путь / base64-превью
+  mediaUrl    String?
+  mediaType   String?           // image / audio / document / video
+  // полный текстовый поиск (имя + текст) — tsvector для PostgreSQL
+  searchVector Unsupported("tsvector")?
+  createdAt   DateTime         @default(now())
+
+  @@index([dialogId, createdAt])
+  @@index([channelId])
+  @@index([authorId])
+  @@index([externalId])
+  @@map("messages")
+}
+
+// =====================================================================
+//  БЫСТРЫЕ ОТВЕТЫ / ШАБЛОНЫ
+// =====================================================================
+
+model Template {
+  id        Int      @id @default(autoincrement())
+  title     String   // короткое название (для поиска/списка)
+  body      String   // текст с переменными {{name}} {{phone}} и т.п.
+  category  String?  // пользовательская категория шаблона
+  // горячая клавиша / код быстрого вызова (например "/privet")
+  shortcut  String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([category])
+  @@index([shortcut])
+  @@map("templates")
+}
+
+// =====================================================================
+//  АУДИТ / ЛОГИ АКТИВНОСТИ
+// =====================================================================
+
+model ActivityLog {
+  id        Int      @id @default(autoincrement())
+  user      User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  userId    Int?
+  action    String   // LOGIN / CREATE_USER / DELETE_USER / SEND_MESSAGE ...
+  details   Json?
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+  @@map("activity_logs")
+}
+
+// =====================================================================
+//  СЕССИИ (refresh-токены для JWT)
+// =====================================================================
+
+model Session {
+  id           Int      @id @default(autoincrement())
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId       Int
+  refreshToken String   @unique
+  userAgent    String?
+  ipAddress    String?
+  expiresAt    DateTime
+  createdAt    DateTime @default(now())
+
+  @@index([userId])
+  @@map("sessions")
+}

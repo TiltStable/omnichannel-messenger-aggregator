@@ -1,0 +1,93 @@
+# Production-конфигурация: PostgreSQL + Redis + Backend + Frontend + Caddy (HTTPS)
+# Запуск: docker compose up -d
+# Перед запуском: отредактируйте .env.production (домен, пароли БД, секреты JWT)
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: prod-postgres
+    restart: always
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    # Не публикуем порт наружу — доступ только внутри сети Docker
+    networks: [omni-net]
+
+  redis:
+    image: redis:7-alpine
+    container_name: prod-redis
+    restart: always
+    command: redis-server --maxmemory 256mb --maxmemory-policy allkeys-lru
+    volumes:
+      - redisdata:/data
+    networks: [omni-net]
+
+  backend:
+    build: ./backend
+    container_name: prod-backend
+    restart: always
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}?schema=public
+      REDIS_URL: redis://redis:6379
+      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET}
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET}
+      JWT_ACCESS_TTL: ${JWT_ACCESS_TTL:-15m}
+      JWT_REFRESH_TTL: ${JWT_REFRESH_TTL:-7d}
+      FRONTEND_URL: https://${DOMAIN}
+      PORT: 4000
+      MESSENGER_MODE: ${MESSENGER_MODE:-MOCK}
+    networks: [omni-net]
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        BACKEND_URL: http://backend:4000
+    container_name: prod-frontend
+    restart: always
+    depends_on:
+      - backend
+    environment:
+      BACKEND_URL: http://backend:4000
+    networks: [omni-net]
+
+  # Caddy — обратный прокси с автоматическим HTTPS (Let's Encrypt)
+  caddy:
+    image: caddy:2-alpine
+    container_name: prod-caddy
+    restart: always
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    environment:
+      DOMAIN: ${DOMAIN}
+    depends_on:
+      - frontend
+      - backend
+    networks: [omni-net]
+
+volumes:
+  pgdata:
+  redisdata:
+  caddy_data:
+  caddy_config:
+
+networks:
+  omni-net:
+    driver: bridge

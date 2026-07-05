@@ -1,0 +1,40 @@
+# Локальная dev-инфраструктура: PostgreSQL + Redis
+# Запуск:  npm run infra:up
+# Остановка: npm run infra:down
+# Логи:     docker compose -f docker-compose.dev.yml logs -f
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: omni-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: omni
+      POSTGRES_PASSWORD: omni_dev_password
+      POSTGRES_DB: omnichannel
+    ports:
+      - "5433:5432"
+    volumes:
+      - omni_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U omni -d omnichannel"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: omni-redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - omni_redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  omni_pgdata:
+  omni_redisdata:

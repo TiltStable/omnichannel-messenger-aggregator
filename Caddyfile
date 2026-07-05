@@ -1,0 +1,39 @@
+# Caddyfile — обратный прокси с автоматическим HTTPS
+# {$DOMAIN} подставляется из переменной окружения DOMAIN в docker-compose.yml
+{$DOMAIN} {
+	# Логирование
+	log {
+		output stdout
+		format console
+	}
+
+	# WebSocket для реалтайма (socket.io)
+	@websockets {
+		header Connection *Upgrade*
+		header Upgrade websocket
+	}
+	reverse_proxy @websockets backend:4000
+
+	# API-запросы → бэкенд
+	handle /api/* {
+		reverse_proxy backend:4000
+	}
+
+	# socket.io → бэкенд
+	handle /socket.io/* {
+		reverse_proxy backend:4000
+	}
+
+	# Всё остальное → фронтенд (Next.js)
+	handle {
+		reverse_proxy frontend:3000
+	}
+
+	# Заголовки безопасности
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy strict-origin-when-cross-origin
+	}
+}
